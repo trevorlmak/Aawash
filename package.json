@@ -21,5 +21,8 @@
   },
   "scripts": {
     "start": "node server.js"
+  },
+  "overrides": {
+    "buffer-equal-constant-time": "file:./patches/buffer-equal-constant-time"
   }
 }

@@ -1,19 +1,25 @@
 const express = require("express");
-const axios = require("axios");
 const authMiddleware = require("../middleware/authMiddleware");
 const authRoleMiddleware = require("../middleware/authRoleMiddleware");
 const Room = require("../models/roomModel");
 const Booking = require("../models/bookingModel");
+const User = require("../models/userModel");
+const notify = require("../utils/notify");
 
 require("dotenv").config();
 
 const router = express.Router();
 
+const ACTIVE_STATUSES = ["Applied", "Approved", "Confirmed", "Paid"];
+
+const safeNotify = (io, data) =>
+  notify(io, data).catch((err) => console.error("Notification error:", err.message));
+
 // Get my bookings
 router.get("/my-bookings", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res) => {
   try {
     const bookings = await Booking.find({ tenant: req.user.id })
-      .populate("room", "title price location images")
+      .populate("room", "title price location locationName images isAvailable owner")
       .sort({ createdAt: -1 });
     res.json({ bookings });
   } catch (error) {
@@ -22,87 +28,65 @@ router.get("/my-bookings", authMiddleware, authRoleMiddleware(["tenant"]), async
   }
 });
 
-// Book a room
-router.post("/book-room/:roomId", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res) => {
-  try {
-    const { checkInDate, checkOutDate } = req.body;
-    const room = await Room.findById(req.params.roomId);
-
-    if (!room || !room.isAvailable) {
-      return res.status(404).json({ message: "Room not found or unavailable" });
-    }
-
-    const overlap = await Booking.findOne({
-      room: room._id,
-      $or: [
-        { checkInDate: { $lte: new Date(checkOutDate), $gte: new Date(checkInDate) } },
-        { checkOutDate: { $gte: new Date(checkInDate), $lte: new Date(checkOutDate) } }
-      ]
-    });
-
-    if (overlap) return res.status(409).json({ message: "Room already booked for those dates" });
-
-    const booking = new Booking({
-      tenant: req.user.id,
-      room: room._id,
-      checkInDate,
-      checkOutDate,
-      status: "Pending"
-    });
-
-    await booking.save();
-    res.status(201).json({ message: "Room booked successfully!", booking });
-  } catch (error) {
-    console.error("Booking error:", error);
-    res.status(500).json({ message: "Error booking room", error });
-  }
-});
-
-// Cancel booking
-router.patch("/bookings/:bookingId/cancel", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res) => {
-  try {
-    const booking = await Booking.findById(req.params.bookingId);
-    if (!booking) return res.status(404).json({ message: "Booking not found" });
-    if (booking.tenant.toString() !== req.user.id) return res.status(403).json({ message: "Forbidden" });
-    if (booking.status !== "Pending") return res.status(400).json({ message: "Only pending bookings can be cancelled" });
-
-    booking.status = "Cancelled";
-    await booking.save();
-    res.json({ message: "Booking cancelled successfully", booking });
-  } catch (error) {
-    res.status(500).json({ message: "Error cancelling booking", error });
-  }
-});
-
+// Apply for a room
 router.post("/apply-booking/:roomId", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res) => {
   try {
     const { roomId } = req.params;
+    const io = req.app.get("io");
 
-    
-    const room = await Room.findById(roomId);
-    if (!room || !room.isAvailable) {
+    const room = await Room.findById(roomId).lean();
+    const isApproved = !room?.verificationStatus || room.verificationStatus === "approved";
+    if (!room || !room.isAvailable || !isApproved) {
       return res.status(404).json({ message: "Room not available" });
     }
+    if (room.owner.toString() === req.user.id) {
+      return res.status(400).json({ message: "You cannot book your own property" });
+    }
 
-    
     const existing = await Booking.findOne({
       tenant: req.user.id,
       room: roomId,
-      status: { $in: ["Applied", "Confirmed"] }
+      status: { $in: ACTIVE_STATUSES },
     });
 
     if (existing) {
-      return res.status(400).json({ message: "You have already applied for this room." });
+      return res.status(400).json({
+        message: "You already have an active booking for this room.",
+        booking: existing,
+      });
     }
 
-    
     const booking = new Booking({
       tenant: req.user.id,
       room: roomId,
-      status: "Applied"
+      status: "Applied",
     });
 
     await booking.save();
+
+    const tenant = await User.findById(req.user.id).select("firstName lastName");
+    const tenantName = tenant ? `${tenant.firstName} ${tenant.lastName}` : "A tenant";
+
+    await Promise.all([
+      safeNotify(io, {
+        recipient: room.owner,
+        actor: req.user.id,
+        type: "booking.applied",
+        title: "New booking request",
+        message: `${tenantName} applied for ${room.title}. Review the request to approve or reject it.`,
+        link: "/landlord/bookings",
+        booking: booking._id,
+      }),
+      safeNotify(io, {
+        recipient: req.user.id,
+        actor: room.owner,
+        type: "booking.applied",
+        title: "Application sent",
+        message: `Your request for ${room.title} was sent. You'll be notified when the landlord responds.`,
+        link: "/tenant/bookings",
+        booking: booking._id,
+      }),
+    ]);
 
     res.status(201).json({ message: "Booking request sent!", booking });
   } catch (error) {
@@ -111,71 +95,46 @@ router.post("/apply-booking/:roomId", authMiddleware, authRoleMiddleware(["tenan
   }
 });
 
-router.patch(
-  "/bookings/:bookingId/pay",
-  authMiddleware,
-  authRoleMiddleware(["tenant"]),
-  async (req, res) => {
-    try {
-      const { bookingId } = req.params;
-      const { token } = req.body;
-      
-
-      const booking = await Booking.findById(bookingId).populate("room");
-      if (!booking) return res.status(404).json({ message: "Booking not found" });
-
-      if (booking.tenant.toString() !== req.user.id) {
-        return res.status(403).json({ message: "Access denied" });
-      }
-
-      if (booking.status !== "Approved") {
-        return res.status(400).json({ message: "Booking is not approved" });
-      }
-
-      const expectedAmount = booking.room.price * 100;
-
-      const response = await axios.post(
-        "https://khalti.com/api/v2/payment/verify/",
-        {
-          token,
-          amount: expectedAmount,
-        },
-        {
-          headers: {
-            Authorization: `Key ${process.env.KHALTI_SECRET_KEY}`,
-          },
-        }
-      );
-
-      if (response.data && response.data.idx) {
-        booking.status = "Paid";
-        await booking.save();
-
-        booking.room.isAvailable = false;
-        await booking.room.save();
-
-        await Booking.updateMany(
-          {
-            room: booking.room._id,
-            _id: { $ne: booking._id },
-            status: "Applied",
-          },
-          { $set: { status: "Rejected" } }
-        );
-
-        return res.json({
-          message: "Payment verified and booking marked as Paid",
-          booking,
-        });
-      } else {
-        return res.status(400).json({ message: "Khalti verification failed" });
-      }
-    } catch (err) {
-      console.error("Khalti verify error:", err.response?.data || err.message);
-      return res
-        .status(500)
-        .json({ message: "Payment verification failed", error: err.message });
+// Cancel an application / unconfirmed booking
+router.patch("/bookings/:bookingId/cancel", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res) => {
+  try {
+    const io = req.app.get("io");
+    const booking = await Booking.findById(req.params.bookingId).populate("room", "title owner");
+    if (!booking) return res.status(404).json({ message: "Booking not found" });
+    if (booking.tenant.toString() !== req.user.id) return res.status(403).json({ message: "Forbidden" });
+    if (!["Applied", "Approved", "Confirmed"].includes(booking.status)) {
+      return res.status(400).json({ message: "Only pending or approved bookings can be cancelled" });
     }
+
+    booking.status = "Cancelled";
+    await booking.save();
+
+    await Promise.all([
+      safeNotify(io, {
+        recipient: booking.room.owner,
+        actor: req.user.id,
+        type: "booking.cancelled",
+        title: "Booking cancelled by tenant",
+        message: `The booking request for ${booking.room.title} was cancelled.`,
+        link: "/landlord/bookings",
+        booking: booking._id,
+      }),
+      safeNotify(io, {
+        recipient: req.user.id,
+        actor: booking.room.owner,
+        type: "booking.cancelled",
+        title: "Booking cancelled",
+        message: `Your booking for ${booking.room.title} was cancelled.`,
+        link: "/tenant/bookings",
+        booking: booking._id,
+      }),
+    ]);
+
+    res.json({ message: "Booking cancelled successfully", booking });
+  } catch (error) {
+    console.error("Error cancelling booking:", error);
+    res.status(500).json({ message: "Error cancelling booking", error });
   }
-);
+});
+
 module.exports = router;

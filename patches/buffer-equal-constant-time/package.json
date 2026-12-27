@@ -1,0 +1,7 @@
+{
+  "name": "buffer-equal-constant-time",
+  "version": "1.0.1",
+  "description": "Node 26 compatibility shim (SlowBuffer removed in Node 25+)",
+  "main": "index.js",
+  "license": "MIT"
+}

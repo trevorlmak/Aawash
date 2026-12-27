@@ -6,79 +6,91 @@ const authMiddleware = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-router.get("/conversations/:userId", async (req, res) => {
+const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
+
+router.get("/conversations/:userId", authMiddleware, async (req, res) => {
   try {
+    if (req.params.userId !== req.user.id) {
+      return res.status(403).json({ message: "Access denied" });
+    }
+    if (!isValidId(req.params.userId)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
+    const userId = new mongoose.Types.ObjectId(req.params.userId);
+
+    const [recent, unreadAgg] = await Promise.all([
+      Message.aggregate([
+        {
+          $match: {
+            $or: [{ senderId: userId }, { receiverId: userId }],
+          },
+        },
+        { $sort: { timestamp: -1 } },
+        {
+          $group: {
+            _id: {
+              $cond: [{ $eq: ["$senderId", userId] }, "$receiverId", "$senderId"],
+            },
+            lastMessage: { $first: "$message" },
+            lastTime: { $first: "$timestamp" },
+          },
+        },
+        { $sort: { lastTime: -1 } },
+      ]),
+      Message.aggregate([
+        { $match: { receiverId: userId, status: { $in: ["Sent", "Delivered"] } } },
+        { $group: { _id: "$senderId", count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const userIds = recent.map((r) => r._id);
+    const users = await User.find({ _id: { $in: userIds } }).select(
+      "_id firstName lastName email profilePicture"
+    );
+    const unreadMap = new Map(unreadAgg.map((u) => [u._id.toString(), u.count]));
+
+    const conversations = recent
+      .map((item) => {
+        const user = users.find((u) => u._id.toString() === item._id.toString());
+        return user
+          ? {
+              ...user._doc,
+              lastMessage: item.lastMessage,
+              lastTime: item.lastTime,
+              unreadCount: unreadMap.get(item._id.toString()) || 0,
+            }
+          : null;
+      })
+      .filter(Boolean);
+
+    res.json(conversations);
+  } catch (error) {
+    console.error("Error fetching conversations:", error);
+    res.status(500).json({ message: "Failed to fetch conversations", error: error.message });
+  }
+});
+
+router.get("/recent/:userId", authMiddleware, async (req, res) => {
+  try {
+    if (req.params.userId !== req.user.id) {
+      return res.status(403).json({ message: "Access denied" });
+    }
+    if (!isValidId(req.params.userId)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
     const userId = new mongoose.Types.ObjectId(req.params.userId);
 
     const recent = await Message.aggregate([
       {
         $match: {
-          $or: [
-            { senderId: userId },
-            { receiverId: userId },
-          ],
+          $or: [{ senderId: userId }, { receiverId: userId }],
         },
       },
       { $sort: { timestamp: -1 } },
       {
         $group: {
           _id: {
-            $cond: [
-              { $eq: ["$senderId", userId] },
-              "$receiverId",
-              "$senderId",
-            ],
-          },
-          lastMessage: { $first: "$message" },
-          lastTime: { $first: "$timestamp" },
-        },
-      },
-      { $sort: { lastTime: -1 } },
-    ]);
-
-    const userIds = recent.map(r => r._id);
-    const users = await User.find({ _id: { $in: userIds } }).select(
-      "_id firstName lastName email profilePicture"
-    );
-
-    const conversations = recent.map(item => {
-      const user = users.find(u => u._id.toString() === item._id.toString());
-      return user ? {
-        ...user._doc,
-        lastMessage: item.lastMessage,
-        lastTime: item.lastTime
-      } : null;
-    }).filter(Boolean);
-
-    res.json(conversations);
-  } catch (error) {
-    console.error("Error fetching conversations:", error);
-    res.status(500).json({ message: "Failed to fetch conversations", error });
-  }
-});
-
-router.get("/recent/:userId", async (req, res) => {
-  try {
-    const userId = req.params.userId;
-
-    const recent = await Message.aggregate([
-      {
-        $match: {
-          $or: [
-            { senderId: userId },
-            { receiverId: userId },
-          ],
-        },
-      },
-      { $sort: { timestamp: -1 } },
-      {
-        $group: {
-          _id: {
-            $cond: [
-              { $eq: ["$senderId", userId] },
-              "$receiverId",
-              "$senderId",
-            ],
+            $cond: [{ $eq: ["$senderId", userId] }, "$receiverId", "$senderId"],
           },
           lastMessage: { $first: "$message" },
           lastTime: { $first: "$timestamp" },
@@ -89,7 +101,7 @@ router.get("/recent/:userId", async (req, res) => {
 
     res.json({ conversations: recent });
   } catch (error) {
-    res.status(500).json({ message: "Error fetching recent chats", error });
+    res.status(500).json({ message: "Error fetching recent chats", error: error.message });
   }
 });
 
@@ -102,7 +114,7 @@ router.get("/unread/count", authMiddleware, async (req, res) => {
 
     res.json({ count });
   } catch (error) {
-    res.status(500).json({ message: "Error fetching unread count", error });
+    res.status(500).json({ message: "Error fetching unread count", error: error.message });
   }
 });
 
@@ -115,11 +127,18 @@ router.get("/unread", authMiddleware, async (req, res) => {
 
     res.json({ messages });
   } catch (error) {
-    res.status(500).json({ message: "Error fetching unread messages", error });
+    res.status(500).json({ message: "Error fetching unread messages", error: error.message });
   }
 });
-router.get("/unread/:userId", async (req, res) => {
+
+router.get("/unread/:userId", authMiddleware, async (req, res) => {
   try {
+    if (req.params.userId !== req.user.id) {
+      return res.status(403).json({ message: "Access denied" });
+    }
+    if (!isValidId(req.params.userId)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
     const userId = new mongoose.Types.ObjectId(req.params.userId);
     const unread = await Message.aggregate([
       { $match: { receiverId: userId, status: { $in: ["Sent", "Delivered"] } } },
@@ -130,25 +149,37 @@ router.get("/unread/:userId", async (req, res) => {
         },
       },
     ]);
-    res.json(unread); // format: [{ _id: senderId, count: X }]
+    res.json(unread);
   } catch (err) {
     res.status(500).json({ message: "Failed to count unread", error: err.message });
   }
 });
-router.patch("/mark-read/:user1/:user2", async (req, res) => {
+
+router.patch("/mark-read/:user1/:user2", authMiddleware, async (req, res) => {
   try {
     const { user1, user2 } = req.params;
-    await Message.updateMany(
+    if (user1 !== req.user.id) {
+      return res.status(403).json({ message: "Access denied" });
+    }
+    if (!isValidId(user1) || !isValidId(user2)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
+    const now = new Date();
+    const result = await Message.updateMany(
       {
         senderId: user2,
         receiverId: user1,
         status: { $in: ["Sent", "Delivered"] },
       },
       {
-        $set: { status: "Read", readAt: new Date() },
+        $set: { status: "Read", readAt: now },
       }
     );
-    res.json({ message: "Messages marked as read" });
+    const io = req.app.get("io");
+    if (io && result.modifiedCount > 0) {
+      io.to(`user:${user2}`).emit("threadRead", { readerId: user1, readAt: now });
+    }
+    res.json({ message: "Messages marked as read", count: result.modifiedCount });
   } catch (err) {
     res.status(500).json({ message: "Error updating read status", error: err.message });
   }
@@ -156,8 +187,11 @@ router.patch("/mark-read/:user1/:user2", async (req, res) => {
 
 router.patch("/:id/read", authMiddleware, async (req, res) => {
   try {
+    if (!isValidId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid message ID" });
+    }
     const message = await Message.findById(req.params.id);
-    if (!message || message.receiverId !== req.user.id) {
+    if (!message || message.receiverId.toString() !== req.user.id) {
       return res.status(404).json({ message: "Message not found or access denied" });
     }
 
@@ -165,15 +199,29 @@ router.patch("/:id/read", authMiddleware, async (req, res) => {
     message.readAt = new Date();
     await message.save();
 
+    const io = req.app.get("io");
+    if (io) {
+      io.to(`user:${message.senderId}`).emit("messageRead", {
+        messageId: message._id,
+        readAt: message.readAt,
+      });
+    }
+
     res.json({ message: "Message marked as read", data: message });
   } catch (error) {
-    res.status(500).json({ message: "Error updating message status", error });
+    res.status(500).json({ message: "Error updating message status", error: error.message });
   }
 });
 
-router.get("/:user1/:user2", async (req, res) => {
+router.get("/:user1/:user2", authMiddleware, async (req, res) => {
   try {
     const { user1, user2 } = req.params;
+    if (user1 !== req.user.id && user2 !== req.user.id) {
+      return res.status(403).json({ message: "Access denied" });
+    }
+    if (!isValidId(user1) || !isValidId(user2)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
     const messages = await Message.find({
       $or: [
         { senderId: user1, receiverId: user2 },
@@ -183,12 +231,19 @@ router.get("/:user1/:user2", async (req, res) => {
 
     res.json(messages);
   } catch (error) {
-    res.status(500).json({ message: "Error fetching messages", error });
+    res.status(500).json({ message: "Error fetching messages", error: error.message });
   }
 });
-router.delete("/:user1/:user2", async (req, res) => {
+
+router.delete("/:user1/:user2", authMiddleware, async (req, res) => {
   try {
     const { user1, user2 } = req.params;
+    if (user1 !== req.user.id && user2 !== req.user.id) {
+      return res.status(403).json({ message: "Access denied" });
+    }
+    if (!isValidId(user1) || !isValidId(user2)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
     await Message.deleteMany({
       $or: [
         { senderId: user1, receiverId: user2 },
@@ -200,6 +255,5 @@ router.delete("/:user1/:user2", async (req, res) => {
     res.status(500).json({ message: "Failed to delete chat", error: err.message });
   }
 });
-
 
 module.exports = router;

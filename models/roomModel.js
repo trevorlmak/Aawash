@@ -17,8 +17,33 @@ const roomSchema = new mongoose.Schema({
   },
   category: {
     type: String,
-    enum: ["room", "flat", "house"],
+    enum: ["room", "flat", "house", "apartment"],
     required: true
+  },
+  bedrooms: {
+    type: Number,
+    default: 1
+  },
+  furnished: {
+    type: String,
+    enum: ["furnished", "semi-furnished", "unfurnished"],
+    default: "unfurnished"
+  },
+  deposit: {
+    type: Number,
+    default: 0
+  },
+  houseRules: {
+    type: String,
+    default: ""
+  },
+  videoUrl: {
+    type: String,
+    default: ""
+  },
+  tour360Url: {
+    type: String,
+    default: ""
   },
   location: {
     type: {
@@ -43,6 +68,22 @@ const roomSchema = new mongoose.Schema({
   isAvailable: {
     type: Boolean,
     default: true
+  },
+  verificationStatus: {
+    type: String,
+    enum: ["draft", "pending", "approved", "rejected"],
+    default: "pending"
+  },
+  verificationNote: {
+    type: String,
+    default: ""
+  },
+  verifiedAt: {
+    type: Date
+  },
+  verifiedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User"
   }
 }, {
   timestamps: true

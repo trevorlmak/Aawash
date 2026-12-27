@@ -5,9 +5,12 @@ const router = express.Router();
 
 router.get("/map-rooms", async (req, res) => {
   try {
-    const rooms = await Room.find({ isAvailable: true }).select(
-      "title price category location locationName images"
-    );
+    const rooms = await Room.find({
+      isAvailable: true,
+      $or: [{ verificationStatus: "approved" }, { verificationStatus: { $exists: false } }],
+    })
+      .select("title price category location locationName images")
+      .lean();
     res.json({ rooms });
   } catch (err) {
     console.error("Error fetching map rooms:", err);

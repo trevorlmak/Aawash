@@ -11,6 +11,9 @@ const setupSocket = require("./socket");
 const chatRoutes = require("./routes/chatRoutes");
 const publicRoutes = require('./routes/publicRoutes');
 const mapRoutes = require("./routes/mapRoutes");
+const notificationRoutes = require("./routes/notificationRoutes");
+const visitRoutes = require("./routes/visitRoutes");
+const bookingRoutes = require("./routes/bookingRoutes");
 
 
 
@@ -24,7 +27,8 @@ const server = http.createServer(app);
 // Middleware setup
 app.use(express.json());
 app.use(cors({ origin: "http://localhost:3000", credentials: true }));
-setupSocket(server);
+const io = setupSocket(server);
+app.set("io", io);
 
 // Routes
 app.get('/', (req, res) => {
@@ -40,6 +44,17 @@ app.use("/api/landlord", landlordRoutes);
 app.use("/api", publicRoutes);
 app.use("/api/tenant", tenantRoutes);
 app.use("/api/messages", chatRoutes);
+app.use("/api/notifications", notificationRoutes);
+app.use("/api/visits", visitRoutes);
+app.use("/api/bookings", bookingRoutes);
+
+// Global JSON error handler (catches multer / Cloudinary upload errors cleanly)
+app.use((err, req, res, next) => {
+    console.error("Unhandled server error:", err);
+    const status = err.status || err.statusCode || err.http_code || err.error?.http_code || 500;
+    const message = err.message || err.error?.message || "Internal server error";
+    res.status(status >= 400 && status < 600 ? status : 500).json({ message });
+});
 
 server.listen(process.env.PORT, () => {
     console.log(`Server is running on port ${process.env.PORT}`);

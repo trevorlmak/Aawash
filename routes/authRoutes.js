@@ -6,6 +6,7 @@ const User = require("../models/userModel");
 const { generateOtp, sendOtpEmail } = require("../utils/otpService");
 const authMiddleware = require("../middleware/authMiddleware");
 const upload = require("../middleware/multer");
+const notify = require("../utils/notify");
 
 const router = express.Router();
 
@@ -16,7 +17,8 @@ router.post(
       body("lastName").notEmpty(),
       body("email").isEmail(),
       body("password").isLength({ min: 6 }),
-      body("role").isIn(["tenant", "landlord"]).withMessage("Role must be either tenant or landlord")
+      body("role").isIn(["tenant", "landlord"]).withMessage("Role must be either tenant or landlord"),
+      body("phone").optional({ values: "falsy" }).isLength({ min: 7, max: 20 }).withMessage("Invalid phone number")
     ],
     async (req, res) => {
       const errors = validationResult(req);
@@ -25,12 +27,15 @@ router.post(
       }
   
       try {
-        const { firstName, lastName, email, password, role } = req.body;
+        const { firstName, lastName, email, password, role, phone } = req.body;
   
         await User.deleteOne({ email, isVerified: false });
   
         let user = await User.findOne({ email });
         if (user) return res.status(400).json({ message: "Email already exists" });
+        if (phone && (await User.findOne({ phone }))) {
+          return res.status(400).json({ message: "Phone number already registered" });
+        }
   
         const hashedPassword = await bcrypt.hash(password, 10);
   
@@ -39,7 +44,8 @@ router.post(
           lastName,
           email,
           password: hashedPassword,
-          role
+          role,
+          phone: phone || undefined
         });
   
         const otp = generateOtp();
@@ -171,26 +177,6 @@ router.post("/upload-profile", authMiddleware, upload.single('profilePicture'), 
     res.json({ message: "Profile picture uploaded successfully", imageUrl: req.file.path });
 });
 
-router.put("/switch-role", authMiddleware, async (req, res) => {
-  const { role } = req.body;
-
-  if (!["tenant", "landlord"].includes(role)) {
-    return res.status(400).json({ message: "Invalid role" });
-  }
-
-  try {
-    const user = await User.findById(req.user.id);
-    if (!user) return res.status(404).json({ message: "User not found" });
-
-    user.role = role;
-    await user.save();
-
-    res.json({ message: `Role switched to ${role}` });
-  } catch (err) {
-    res.status(500).json({ message: "Server error", error: err.message });
-  }
-});
-
 router.put(
   "/update-profile",
   authMiddleware,
@@ -200,10 +186,22 @@ router.put(
       const user = await User.findById(req.user.id);
       if (!user) return res.status(404).json({ message: "User not found" });
 
-      const { firstName, lastName } = req.body;
+      const { firstName, lastName, phone } = req.body;
 
       if (firstName) user.firstName = firstName;
       if (lastName) user.lastName = lastName;
+      if (phone !== undefined) {
+        const trimmed = String(phone).trim();
+        if (trimmed && trimmed !== user.phone) {
+          const exists = await User.findOne({ phone: trimmed, _id: { $ne: user._id } });
+          if (exists) {
+            return res.status(400).json({ message: "Phone number already registered" });
+          }
+          user.phone = trimmed;
+        } else if (!trimmed) {
+          user.phone = undefined;
+        }
+      }
 
       if (req.file && req.file.path) {
         user.profilePicture = req.file.path; // cloudinary URL
@@ -214,6 +212,62 @@ router.put(
     } catch (err) {
       console.error("Update profile error:", err);
       res.status(500).json({ message: "Failed to update profile", error: err.message });
+    }
+  }
+);
+
+router.post(
+  "/verify-identity",
+  authMiddleware,
+  upload.document.single("document"),
+  async (req, res) => {
+    try {
+      const { documentType, documentNumber } = req.body;
+      if (!["citizenship", "passport", "license", "national_id"].includes(documentType)) {
+        return res.status(400).json({ message: "Select a valid document type" });
+      }
+      if (!documentNumber || !String(documentNumber).trim()) {
+        return res.status(400).json({ message: "Enter your document number" });
+      }
+      if (!req.file?.path) {
+        return res.status(400).json({ message: "Upload a clear image or PDF of your ID document" });
+      }
+
+      const user = await User.findById(req.user.id);
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      user.identityVerification = {
+        status: "pending",
+        documentType,
+        documentNumber: String(documentNumber).trim(),
+        documentUrl: req.file.path,
+        submittedAt: new Date(),
+        rejectionReason: "",
+      };
+      await user.save();
+
+      const io = req.app.get("io");
+      const admins = await User.find({ role: "admin" }).select("_id");
+      await Promise.all(
+        admins.map((admin) =>
+          notify(io, {
+            recipient: admin._id,
+            actor: user._id,
+            type: "identity.submitted",
+            title: "Identity verification submitted",
+            message: `${user.firstName} ${user.lastName} submitted a ${documentType} document for verification.`,
+            link: "/admin/dashboard",
+          }).catch(() => {})
+        )
+      );
+
+      res.json({
+        message: "Identity verification submitted for admin review",
+        identityVerification: user.identityVerification,
+      });
+    } catch (err) {
+      console.error("Verify identity error:", err);
+      res.status(500).json({ message: "Failed to submit identity document", error: err.message });
     }
   }
 );
