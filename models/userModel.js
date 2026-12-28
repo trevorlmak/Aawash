@@ -63,11 +63,11 @@ const userSchema = new mongoose.Schema(
             bankName: { type: String, default: "" }
         },
         resetOtp: {
-            type: String ,
-            default: ''
+            type: String,
+            default: null
         },
         resetOtpExpires: {
-            type: String,
+            type: Number,
             default: 0
         }
     },

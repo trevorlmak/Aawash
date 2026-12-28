@@ -7,6 +7,7 @@ const paymentSchema = new mongoose.Schema({
     securityDeposit: Number,
     firstMonthRent: Number,
     serviceFee: Number,
+    total: Number,
   },
   method: {
     type: String,

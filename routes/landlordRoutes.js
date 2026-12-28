@@ -6,7 +6,7 @@ const Booking = require("../models/bookingModel");
 const User = require("../models/userModel");
 const upload = require("../middleware/multer");
 const notify = require("../utils/notify");
-const { PAYOUT_POLICY, payoutBreakdown, priceBreakdown } = require("../utils/pricing");
+const { PAYOUT_POLICY, settledPayout } = require("../utils/pricing");
 
 const router = express.Router();
 const safeNotify = (io, data) =>
@@ -324,11 +324,7 @@ router.get(
       let recurringRentCollected = 0;
 
       const entries = bookings.map((b) => {
-        const fallbackBreakdown = priceBreakdown(b.room || {});
-        const computedPayout = payoutBreakdown(b.payment?.breakdown || fallbackBreakdown);
-        const gross = b.payout?.grossAmount ?? b.payment?.amount ?? computedPayout.grossAmount;
-        const fee = b.payout?.platformFee ?? computedPayout.platformFee;
-        const net = b.payout?.netAmount ?? computedPayout.netAmount;
+        const { grossAmount: gross, platformFee: fee, netAmount: net } = settledPayout(b);
         const status = b.payout?.status || (b.agreement?.completedAt || b.moveIn?.confirmedAt ? "eligible" : "pending");
 
         grossCollected += gross;
@@ -425,9 +421,18 @@ router.post(
         return res.status(400).json({ message: "Rent payments can only be recorded for active paid bookings" });
       }
 
+      const monthLabel = String(month).trim().replace(/\s+/g, " ");
+      const monthKey = monthLabel.toLowerCase();
+      const alreadyRecorded = (booking.rentPayments || []).some(
+        (rp) => String(rp.month || "").trim().replace(/\s+/g, " ").toLowerCase() === monthKey
+      );
+      if (alreadyRecorded) {
+        return res.status(409).json({ message: `Rent for ${monthLabel} is already recorded` });
+      }
+
       if (!booking.rentPayments) booking.rentPayments = [];
       booking.rentPayments.push({
-        month: String(month).trim(),
+        month: monthLabel,
         amount: Number(amount),
         method,
         status: status === "pending" ? "pending" : "paid",

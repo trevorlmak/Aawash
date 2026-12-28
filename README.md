@@ -79,6 +79,16 @@ Frontend repository: https://github.com/trevorlmak/aawash_client
    ```
    The API and Socket.IO server run at `http://localhost:5000`.
 
+6. **Create an admin after pointing `DB_URL` at a new database**
+
+   Registration cannot create an admin. From this folder, with `DB_URL` already set to the new database:
+
+   ```bash
+   npm run create-admin -- --email admin@example.com --password "your-password"
+   ```
+
+   The account is marked verified, so it can sign in immediately. If that email already belongs to a tenant or landlord, add `--promote` to turn it into an admin.
+
 > **Note**: This repo uses `node server.js` (no auto-reload). Whenever you edit backend files or `.env`, stop the server (`Ctrl+C`) and run `npm start` again.
 
 ---
@@ -91,6 +101,7 @@ Aawash/
 ├── middleware/      # JWT auth, role guard, Multer + Cloudinary uploaders
 ├── models/          # User, Room, Booking, Visit, Message, Notification schemas
 ├── patches/         # Compatibility patch for Node 20+ (buffer-equal-constant-time)
+├── scripts/         # One-off tools, including createAdmin.js
 ├── routes/          # auth, public, map, visit, booking, tenant, landlord, admin, chat, notification
 ├── utils/           # algorithms (Merge Sort + Binary Search), pricing, agreement, finalizeBooking, notify, otpService
 ├── server.js        # Express + HTTP + Socket.IO entry point & JSON error handler

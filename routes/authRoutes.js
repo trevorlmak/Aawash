@@ -129,37 +129,52 @@ router.post("/login", [
 });
 
 router.post("/forgot-password", async (req, res) => {
-    const { email } = req.body;
+    try {
+        const { email } = req.body;
+        if (!email) return res.status(400).json({ message: "Email is required" });
 
-    const user = await User.findOne({ email });
-    if (!user) return res.status(400).json({ message: "Invalid email" });
+        const user = await User.findOne({ email });
+        if (!user) return res.status(400).json({ message: "Invalid email" });
 
-    const otp = generateOtp();
-    user.resetOtp = otp;
-    user.resetOtpExpires = Date.now() + 5 * 60 * 1000;
-    await user.save();
+        const otp = generateOtp();
+        user.resetOtp = otp;
+        user.resetOtpExpires = Date.now() + 5 * 60 * 1000;
+        await user.save();
 
-    await sendOtpEmail(email, otp, "reset");
+        await sendOtpEmail(email, otp, "reset");
 
-    res.json({ message: "Password reset OTP sent to your email!" });
+        res.json({ message: "Password reset OTP sent to your email!" });
+    } catch (error) {
+        console.error("Forgot password error:", error);
+        res.status(500).json({ message: "Failed to send reset code. Please try again later." });
+    }
 });
 
 router.post("/reset-password", async (req, res) => {
-    const { email, otp, newPassword } = req.body;
+    try {
+        const { email, otp, newPassword } = req.body;
 
-    const user = await User.findOne({ email });
-    if (!user) return res.status(400).json({ message: "Invalid email" });
+        if (!newPassword || newPassword.length < 6) {
+            return res.status(400).json({ message: "Password must be at least 6 characters" });
+        }
 
-    if (user.resetOtp !== otp || user.resetOtpExpires < Date.now()) {
-        return res.status(400).json({ message: "Invalid or expired OTP" });
+        const user = await User.findOne({ email });
+        if (!user) return res.status(400).json({ message: "Invalid email" });
+
+        if (!otp || !user.resetOtp || user.resetOtp !== otp || !user.resetOtpExpires || user.resetOtpExpires < Date.now()) {
+            return res.status(400).json({ message: "Invalid or expired OTP" });
+        }
+
+        user.password = await bcrypt.hash(newPassword, 10);
+        user.resetOtp = null;
+        user.resetOtpExpires = null;
+        await user.save();
+
+        res.json({ message: "Password reset successful!" });
+    } catch (error) {
+        console.error("Reset password error:", error);
+        res.status(500).json({ message: "Failed to reset password" });
     }
-
-    user.password = await bcrypt.hash(newPassword, 10);
-    user.resetOtp = null;
-    user.resetOtpExpires = null;
-    await user.save();
-
-    res.json({ message: "Password reset successful!" });
 });
 
 router.get("/profile", authMiddleware, async (req, res) => {

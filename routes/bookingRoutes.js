@@ -4,7 +4,7 @@ const Booking = require("../models/bookingModel");
 const User = require("../models/userModel");
 const authMiddleware = require("../middleware/authMiddleware");
 const notify = require("../utils/notify");
-const { priceBreakdown, payoutBreakdown } = require("../utils/pricing");
+const { priceBreakdown, payoutBreakdown, resolveBreakdown } = require("../utils/pricing");
 const { agreementText } = require("../utils/agreement");
 const { finalizePaidBooking } = require("../utils/finalizeBooking");
 
@@ -271,7 +271,7 @@ router.post("/:id/agreement/sign", authMiddleware, async (req, res) => {
     if (bothSigned && !booking.agreement.completedAt) {
       booking.agreement.completedAt = new Date();
       if (booking.status === "Paid" && (!booking.payout || booking.payout.status === "pending")) {
-        const computed = payoutBreakdown(booking.payment?.breakdown || priceBreakdown(booking.room));
+        const computed = payoutBreakdown(resolveBreakdown(booking.payment?.breakdown, booking.room));
         booking.payout = {
           ...(booking.payout?.toObject ? booking.payout.toObject() : booking.payout || {}),
           ...computed,
@@ -333,14 +333,25 @@ router.patch("/:id/move-in", authMiddleware, async (req, res) => {
       return res.status(400).json({ message: "Move-in details are available after payment" });
     }
 
+    let moveInDate;
+    if (date) {
+      const match = String(date).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      moveInDate = match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      if (!moveInDate || Number.isNaN(moveInDate.getTime()) || moveInDate < today) {
+        return res.status(400).json({ message: "Choose today or a future move-in date" });
+      }
+    }
+
     booking.moveIn = {
-      date: date ? new Date(date) : undefined,
+      date: moveInDate,
       instructions: instructions || "",
       confirmedAt: new Date(),
     };
     let payoutBecameEligible = false;
     if (!booking.payout || booking.payout.status === "pending") {
-      const computed = payoutBreakdown(booking.payment?.breakdown || priceBreakdown(booking.room));
+      const computed = payoutBreakdown(resolveBreakdown(booking.payment?.breakdown, booking.room));
       booking.payout = {
         ...(booking.payout?.toObject ? booking.payout.toObject() : booking.payout || {}),
         ...computed,

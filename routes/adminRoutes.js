@@ -7,7 +7,7 @@ const Message = require("../models/messageModel");
 const authMiddleware = require("../middleware/authMiddleware");
 const authRoleMiddleware = require("../middleware/authRoleMiddleware");
 const notify = require("../utils/notify");
-const { priceBreakdown, payoutBreakdown } = require("../utils/pricing");
+const { payoutBreakdown, resolveBreakdown, settledPayout } = require("../utils/pricing");
 
 const router = express.Router();
 const safeNotify = (io, data) =>
@@ -79,10 +79,7 @@ router.get("/overview", protectAdmin, async (req, res) => {
     let recurringRentRecorded = 0;
 
     paidBookings.forEach((b) => {
-      const computed = payoutBreakdown(b.payment?.breakdown || priceBreakdown(b.room || {}));
-      const gross = b.payout?.grossAmount ?? b.payment?.amount ?? computed.grossAmount;
-      const fee = b.payout?.platformFee ?? computed.platformFee;
-      const net = b.payout?.netAmount ?? computed.netAmount;
+      const { grossAmount: gross, platformFee: fee, netAmount: net } = settledPayout(b);
       const status = b.payout?.status || (b.agreement?.completedAt || b.moveIn?.confirmedAt ? "eligible" : "pending");
 
       grossVolume += gross;
@@ -272,7 +269,7 @@ router.patch("/bookings/:id/release-payout", protectAdmin, async (req, res) => {
       return res.status(400).json({ message: "Only paid bookings can have payouts released" });
     }
 
-    const computed = payoutBreakdown(booking.payment?.breakdown || priceBreakdown(booking.room));
+    const computed = payoutBreakdown(resolveBreakdown(booking.payment?.breakdown, booking.room));
     booking.payout = {
       ...(booking.payout?.toObject ? booking.payout.toObject() : booking.payout || {}),
       ...computed,

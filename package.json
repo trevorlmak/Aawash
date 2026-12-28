@@ -20,7 +20,8 @@
     "twilio": "^5.4.5"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "create-admin": "node scripts/createAdmin.js"
   },
   "overrides": {
     "buffer-equal-constant-time": "file:./patches/buffer-equal-constant-time"

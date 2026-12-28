@@ -50,6 +50,20 @@ router.get("/landlord", authMiddleware, authRoleMiddleware(["landlord"]), async 
   }
 });
 
+const parseLocalDate = (value) => {
+  if (!value || typeof value !== "string") return null;
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+const startOfToday = () => {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+};
+
 // Tenant: request a physical visit
 router.post("/", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res) => {
   try {
@@ -59,9 +73,9 @@ router.post("/", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res
     if (!date || !TIME_SLOTS.includes(timeSlot)) {
       return res.status(400).json({ message: "Choose a valid date and time slot" });
     }
-    const visitDate = new Date(date);
-    if (Number.isNaN(visitDate.getTime()) || visitDate < new Date(Date.now() - 86400000)) {
-      return res.status(400).json({ message: "Choose a future date" });
+    const visitDate = parseLocalDate(String(date));
+    if (!visitDate || visitDate < startOfToday()) {
+      return res.status(400).json({ message: "Choose today or a future date" });
     }
 
     const room = await Room.findById(roomId).lean();
