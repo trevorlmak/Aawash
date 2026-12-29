@@ -6,6 +6,7 @@ const Booking = require("../models/bookingModel");
 const User = require("../models/userModel");
 const notify = require("../utils/notify");
 const { ACTIVE_TENANCY_FILTER } = require("../utils/tenancy");
+const { getApplicationDeadline, getApplicationExpiryHours } = require("../utils/bookingExpiry");
 
 require("dotenv").config();
 
@@ -64,16 +65,19 @@ router.post("/apply-booking/:roomId", authMiddleware, authRoleMiddleware(["tenan
       });
     }
 
+    const applicationDeadline = getApplicationDeadline();
     const booking = new Booking({
       tenant: req.user.id,
       room: roomId,
       status: "Applied",
+      applicationDeadline,
     });
 
     await booking.save();
 
     const tenant = await User.findById(req.user.id).select("firstName lastName");
     const tenantName = tenant ? `${tenant.firstName} ${tenant.lastName}` : "A tenant";
+    const expiryHours = getApplicationExpiryHours();
 
     await Promise.all([
       safeNotify(io, {
@@ -81,7 +85,7 @@ router.post("/apply-booking/:roomId", authMiddleware, authRoleMiddleware(["tenan
         actor: req.user.id,
         type: "booking.applied",
         title: "New booking request",
-        message: `${tenantName} applied for ${room.title}. Review the request to approve or reject it.`,
+        message: `${tenantName} applied for ${room.title}. Review within ${expiryHours} hours before it expires.`,
         link: "/landlord/bookings",
         booking: booking._id,
       }),
@@ -90,7 +94,7 @@ router.post("/apply-booking/:roomId", authMiddleware, authRoleMiddleware(["tenan
         actor: room.owner,
         type: "booking.applied",
         title: "Application sent",
-        message: `Your request for ${room.title} was sent. You'll be notified when the landlord responds.`,
+        message: `Your request for ${room.title} was sent. It expires in ${expiryHours} hours if not reviewed.`,
         link: "/tenant/bookings",
         booking: booking._id,
       }),

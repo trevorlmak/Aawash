@@ -8,6 +8,7 @@ const { priceBreakdown, payoutBreakdown, resolveBreakdown } = require("../utils/
 const { agreementText } = require("../utils/agreement");
 const { finalizePaidBooking, ROOM_UNAVAILABLE_CODE } = require("../utils/finalizeBooking");
 const { ACTIVE_TENANCY_FILTER, isRoomHidden } = require("../utils/tenancy");
+const { isPastDeadline } = require("../utils/bookingExpiry");
 
 const router = express.Router();
 const safeNotify = (io, data) =>
@@ -191,7 +192,18 @@ router.post("/:id/khalti/initiate", authMiddleware, async (req, res) => {
         message:
           booking.closeReason === "room_booked"
             ? "This booking was closed because the room was booked by another tenant."
-            : "Booking must be approved before payment",
+            : booking.closeReason === "payment_expired"
+              ? "This booking expired because the payment deadline passed."
+              : "Booking must be approved before payment",
+      });
+    }
+    if (isPastDeadline(booking.paymentDeadline)) {
+      booking.status = "Cancelled";
+      booking.closeReason = "payment_expired";
+      booking.expiredAt = new Date();
+      await booking.save();
+      return res.status(410).json({
+        message: "The payment deadline for this booking has expired. Please apply again if the room is still available.",
       });
     }
 

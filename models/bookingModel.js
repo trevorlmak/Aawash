@@ -94,6 +94,15 @@ const bookingSchema = new mongoose.Schema({
     type: String,
     default: ""
   },
+  applicationDeadline: {
+    type: Date,
+  },
+  paymentDeadline: {
+    type: Date,
+  },
+  expiredAt: {
+    type: Date,
+  },
   payment: paymentSchema,
   agreement: agreementSchema,
   moveIn: moveInSchema,

@@ -4,9 +4,11 @@ const Room = require("../models/roomModel");
 const Booking = require("../models/bookingModel");
 const Visit = require("../models/visitModel");
 const Message = require("../models/messageModel");
+const AuditLog = require("../models/auditLogModel");
 const authMiddleware = require("../middleware/authMiddleware");
 const authRoleMiddleware = require("../middleware/authRoleMiddleware");
 const notify = require("../utils/notify");
+const { logAdminAction } = require("../utils/auditLog");
 const { payoutBreakdown, resolveBreakdown, settledPayout } = require("../utils/pricing");
 const { ACTIVE_TENANCY_FILTER, isActivePaidBooking } = require("../utils/tenancy");
 
@@ -157,6 +159,13 @@ router.patch("/users/:id/verify-identity", protectAdmin, async (req, res) => {
     await user.save();
 
     const io = req.app.get("io");
+    await logAdminAction(req, {
+      action: status === "verified" ? "identity.verified" : "identity.rejected",
+      targetType: "User",
+      targetId: user._id,
+      targetLabel: `${user.firstName} ${user.lastName} (${user.email})`,
+      details: { documentType: user.identityVerification?.documentType || "", note },
+    });
     await safeNotify(io, {
       recipient: user._id,
       actor: req.user.id,
@@ -183,6 +192,13 @@ router.delete("/users/:id", protectAdmin, async (req, res) => {
     }
     const deleted = await User.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ message: "User not found" });
+    await logAdminAction(req, {
+      action: "user.deleted",
+      targetType: "User",
+      targetId: deleted._id,
+      targetLabel: `${deleted.firstName} ${deleted.lastName} (${deleted.email})`,
+      details: { role: deleted.role },
+    });
     res.json({ message: "User deleted" });
   } catch (err) {
     console.error("Delete user error:", err);
@@ -224,6 +240,13 @@ router.patch("/rooms/:id/verify", protectAdmin, async (req, res) => {
     await room.save();
 
     const io = req.app.get("io");
+    await logAdminAction(req, {
+      action: status === "approved" ? "room.approved" : "room.rejected",
+      targetType: "Room",
+      targetId: room._id,
+      targetLabel: room.title,
+      details: { locationName: room.locationName || "", note },
+    });
     await safeNotify(io, {
       recipient: room.owner,
       actor: req.user.id,
@@ -258,6 +281,13 @@ router.patch("/rooms/:id/availability", protectAdmin, async (req, res) => {
       { new: true }
     );
     if (!room) return res.status(404).json({ message: "Room not found" });
+    await logAdminAction(req, {
+      action: hide ? "room.hidden" : "room.unhidden",
+      targetType: "Room",
+      targetId: room._id,
+      targetLabel: room.title,
+      details: { adminHidden: hide },
+    });
     res.json({
       message: hide
         ? "Property hidden from listings by admin"
@@ -286,6 +316,13 @@ router.delete("/rooms/:id", protectAdmin, async (req, res) => {
     }
     const deleted = await Room.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ message: "Room not found" });
+    await logAdminAction(req, {
+      action: "room.deleted",
+      targetType: "Room",
+      targetId: deleted._id,
+      targetLabel: deleted.title,
+      details: { locationName: deleted.locationName || "" },
+    });
     res.json({ message: "Room deleted" });
   } catch (err) {
     console.error("Delete room error:", err);
@@ -326,6 +363,17 @@ router.patch("/bookings/:id/release-payout", protectAdmin, async (req, res) => {
     await booking.save();
 
     const io = req.app.get("io");
+    await logAdminAction(req, {
+      action: "payout.released",
+      targetType: "Booking",
+      targetId: booking._id,
+      targetLabel: booking.room?.title || String(booking._id),
+      details: {
+        reference: booking.payout.reference,
+        netAmount: booking.payout.netAmount,
+        platformFee: booking.payout.platformFee,
+      },
+    });
     await safeNotify(io, {
       recipient: booking.room.owner,
       actor: req.user.id,
@@ -362,10 +410,34 @@ router.delete("/visits/:id", protectAdmin, async (req, res) => {
   try {
     const deleted = await Visit.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ message: "Visit not found" });
+    await logAdminAction(req, {
+      action: "visit.deleted",
+      targetType: "Visit",
+      targetId: deleted._id,
+      targetLabel: `Visit ${deleted._id}`,
+      details: { status: deleted.status, timeSlot: deleted.timeSlot || "" },
+    });
     res.json({ message: "Visit deleted" });
   } catch (err) {
     console.error("Delete visit error:", err);
     res.status(500).json({ message: "Failed to delete visit" });
+  }
+});
+
+// Admin audit log feed
+router.get("/audit-logs", protectAdmin, async (req, res) => {
+  try {
+    const { action, targetType, limit = 100 } = req.query;
+    const query = {};
+    if (action && action !== "all") query.action = action;
+    if (targetType && targetType !== "all") query.targetType = targetType;
+
+    const max = Math.min(200, Math.max(1, parseInt(limit, 10) || 100));
+    const logs = await AuditLog.find(query).sort({ createdAt: -1 }).limit(max).lean();
+    res.json({ logs });
+  } catch (err) {
+    console.error("Admin audit logs error:", err);
+    res.status(500).json({ message: "Failed to load audit logs" });
   }
 });
 

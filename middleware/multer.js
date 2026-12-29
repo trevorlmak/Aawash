@@ -30,8 +30,31 @@ const docStorage = new CloudinaryStorage({
   },
 });
 
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB per image
+
+const mediaFileFilter = (req, file, cb) => {
+  if (file.fieldname === 'video') {
+    if (ALLOWED_VIDEO_MIMES.has(file.mimetype)) return cb(null, true);
+    const err = new Error('Video must be MP4, WebM, or MOV.');
+    err.status = 400;
+    return cb(err);
+  }
+  if (ALLOWED_IMAGE_MIMES.has(file.mimetype)) return cb(null, true);
+  const err = new Error('Images must be JPG, PNG, or WebP.');
+  err.status = 400;
+  return cb(err);
+};
+
 const upload = multer({ storage });
-upload.media = multer({ storage: mediaStorage, limits: { fileSize: 50 * 1024 * 1024 } });
+upload.media = multer({
+  storage: mediaStorage,
+  fileFilter: mediaFileFilter,
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
 upload.document = multer({ storage: docStorage, limits: { fileSize: 10 * 1024 * 1024 } });
+upload.MAX_IMAGE_BYTES = MAX_IMAGE_BYTES;
+upload.ALLOWED_IMAGE_MIMES = ALLOWED_IMAGE_MIMES;
 
 module.exports = upload;

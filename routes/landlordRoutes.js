@@ -8,6 +8,7 @@ const upload = require("../middleware/multer");
 const notify = require("../utils/notify");
 const { PAYOUT_POLICY, settledPayout } = require("../utils/pricing");
 const { ACTIVE_TENANCY_FILTER } = require("../utils/tenancy");
+const { getPaymentDeadline, getPaymentDeadlineHours, isPastDeadline } = require("../utils/bookingExpiry");
 
 const router = express.Router();
 const safeNotify = (io, data) =>
@@ -111,7 +112,19 @@ router.post(
       const parsedLocation = JSON.parse(location);
       const imageFiles = req.files?.images || [];
       const videoFile = req.files?.video?.[0];
+      const maxImageBytes = upload.MAX_IMAGE_BYTES || 5 * 1024 * 1024;
+      const oversized = imageFiles.find((f) => f.size > maxImageBytes);
+      if (oversized) {
+        return res.status(400).json({
+          message: `Image "${oversized.originalname}" exceeds the 5 MB limit.`,
+        });
+      }
       const imageUrls = imageFiles.map((file) => file.path);
+      const coverIdx = parseInt(req.body.coverIndex, 10);
+      if (Number.isInteger(coverIdx) && coverIdx > 0 && coverIdx < imageUrls.length) {
+        const [cover] = imageUrls.splice(coverIdx, 1);
+        imageUrls.unshift(cover);
+      }
       const finalVideoUrl = videoFile?.path || videoUrl || "";
       const verificationStatus = submitForVerification === "false" ? "draft" : "pending";
 
@@ -243,6 +256,63 @@ router.patch(
   }
 );
 
+// Manage property images: set cover (index 0), reorder, delete, add, or replace (max 5)
+router.put(
+  "/rooms/:id/images",
+  authMiddleware,
+  authRoleMiddleware(["landlord"]),
+  upload.media.fields([{ name: "images", maxCount: 5 }]),
+  async (req, res) => {
+    try {
+      const room = await Room.findOne({ _id: req.params.id, owner: req.user.id });
+      if (!room) return res.status(404).json({ message: "Room not found or unauthorized" });
+
+      const uploadedFiles = req.files?.images || [];
+      const maxImageBytes = upload.MAX_IMAGE_BYTES || 5 * 1024 * 1024;
+      const oversized = uploadedFiles.find((f) => f.size > maxImageBytes);
+      if (oversized) {
+        return res.status(400).json({
+          message: `Image "${oversized.originalname}" exceeds the 5 MB limit.`,
+        });
+      }
+
+      let order;
+      try {
+        order = JSON.parse(req.body.order || "[]");
+      } catch {
+        return res.status(400).json({ message: "Invalid image order payload" });
+      }
+      if (!Array.isArray(order)) {
+        return res.status(400).json({ message: "Image order must be an array" });
+      }
+      if (order.length > 5) {
+        return res.status(400).json({ message: "Maximum 5 images are allowed per listing" });
+      }
+
+      const existingSet = new Set(room.images || []);
+      const nextImages = [];
+      for (const item of order) {
+        if (!item || typeof item !== "object") continue;
+        if (item.kind === "existing" && typeof item.url === "string" && existingSet.has(item.url)) {
+          if (!nextImages.includes(item.url)) nextImages.push(item.url);
+        } else if (item.kind === "new") {
+          const fileIdx = Number(item.fileIndex);
+          if (Number.isInteger(fileIdx) && fileIdx >= 0 && fileIdx < uploadedFiles.length) {
+            nextImages.push(uploadedFiles[fileIdx].path);
+          }
+        }
+      }
+
+      room.images = nextImages;
+      await room.save();
+      res.json({ message: "Property images updated", room });
+    } catch (err) {
+      console.error("Error updating room images:", err);
+      res.status(500).json({ message: "Failed to update property images", error: err.message });
+    }
+  }
+);
+
 router.delete("/delete-room/:id", authMiddleware, authRoleMiddleware(["landlord"]), async (req, res) => {
   try {
     const { id } = req.params;
@@ -299,6 +369,13 @@ router.patch(
       }
 
       if (status === "Approved") {
+        if (isPastDeadline(booking.applicationDeadline)) {
+          booking.status = "Cancelled";
+          booking.closeReason = "application_expired";
+          booking.expiredAt = new Date();
+          await booking.save();
+          return res.status(410).json({ message: "This application has expired and can no longer be approved." });
+        }
         if (!booking.room.isAvailable || booking.room.isPaused || booking.room.adminHidden) {
           return res.status(409).json({
             message: booking.room.isPaused || booking.room.adminHidden
@@ -318,10 +395,14 @@ router.patch(
 
       booking.status = status;
       booking.closeReason = status === "Rejected" ? "landlord_rejected" : "";
+      if (status === "Approved") {
+        booking.paymentDeadline = getPaymentDeadline();
+      }
       await booking.save();
 
       const landlord = await User.findById(req.user.id).select("firstName lastName");
       const landlordName = landlord ? `${landlord.firstName} ${landlord.lastName}` : "The landlord";
+      const payHours = getPaymentDeadlineHours();
 
       await notify(io, {
         recipient: booking.tenant,
@@ -330,9 +411,9 @@ router.patch(
         title: status === "Approved" ? "Booking approved!" : "Booking request rejected",
         message:
           status === "Approved"
-            ? `${landlordName} approved your request for ${booking.room.title}. Check your bookings for next steps.`
+            ? `${landlordName} approved your request for ${booking.room.title}. Complete payment within ${payHours} hours to hold the room.`
             : `${landlordName} declined your request for ${booking.room.title}.`,
-        link: "/tenant/bookings",
+        link: status === "Approved" ? `/pay/${booking._id}` : "/tenant/bookings",
         booking: booking._id,
       }).catch((err) => console.error("Notification error:", err.message));
 

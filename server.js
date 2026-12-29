@@ -14,6 +14,9 @@ const mapRoutes = require("./routes/mapRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
 const visitRoutes = require("./routes/visitRoutes");
 const bookingRoutes = require("./routes/bookingRoutes");
+const favoriteRoutes = require("./routes/favoriteRoutes");
+const notify = require("./utils/notify");
+const { startExpiryScheduler } = require("./utils/bookingExpiry");
 
 
 
@@ -47,6 +50,9 @@ app.use("/api/messages", chatRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/visits", visitRoutes);
 app.use("/api/bookings", bookingRoutes);
+app.use("/api/favorites", favoriteRoutes);
+
+startExpiryScheduler(io, notify);
 
 // Global JSON error handler (catches multer / Cloudinary upload errors cleanly)
 app.use((err, req, res, next) => {

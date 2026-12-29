@@ -69,7 +69,13 @@ const userSchema = new mongoose.Schema(
         resetOtpExpires: {
             type: Number,
             default: 0
-        }
+        },
+        favorites: [
+            {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: "Room"
+            }
+        ]
     },
     {
         timestamps: true

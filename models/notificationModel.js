@@ -18,6 +18,7 @@ const notificationSchema = new mongoose.Schema({
       "booking.approved",
       "booking.rejected",
       "booking.cancelled",
+      "booking.expired",
       "booking.paid",
       "visit.requested",
       "visit.approved",
