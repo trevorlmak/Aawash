@@ -8,6 +8,7 @@ const authMiddleware = require("../middleware/authMiddleware");
 const authRoleMiddleware = require("../middleware/authRoleMiddleware");
 const notify = require("../utils/notify");
 const { payoutBreakdown, resolveBreakdown, settledPayout } = require("../utils/pricing");
+const { ACTIVE_TENANCY_FILTER, isActivePaidBooking } = require("../utils/tenancy");
 
 const router = express.Router();
 const safeNotify = (io, data) =>
@@ -21,7 +22,7 @@ router.get("/overview", protectAdmin, async (req, res) => {
   try {
     const [users, rooms, bookings, visits, messageCount] = await Promise.all([
       User.find().select("firstName lastName email role isVerified identityVerification.status createdAt").sort({ createdAt: -1 }).lean(),
-      Room.find().select("title price category locationName isAvailable verificationStatus createdAt").lean(),
+      Room.find().select("title price category locationName isAvailable isPaused adminHidden verificationStatus createdAt").lean(),
       Booking.find()
         .populate("tenant", "firstName lastName email")
         .populate("room", "title price deposit locationName owner")
@@ -41,10 +42,22 @@ router.get("/overview", protectAdmin, async (req, res) => {
       idVerified: users.filter((u) => u.identityVerification?.status === "verified").length,
     };
 
+    // Occupancy comes from live Paid tenancies (moveOut.endedAt unset), not listing visibility.
+    const occupiedRoomIds = new Set(
+      bookings
+        .filter(isActivePaidBooking)
+        .map((b) => b.room?._id || b.room)
+        .filter(Boolean)
+        .map((id) => String(id))
+    );
+    const isOccupied = (r) => occupiedRoomIds.has(String(r._id));
+
     const roomStats = {
       total: rooms.length,
-      available: rooms.filter((r) => r.isAvailable).length,
-      booked: rooms.filter((r) => !r.isAvailable).length,
+      available: rooms.filter((r) => !isOccupied(r) && !r.isPaused && !r.adminHidden).length,
+      occupied: rooms.filter(isOccupied).length,
+      booked: rooms.filter(isOccupied).length,
+      paused: rooms.filter((r) => r.isPaused || r.adminHidden).length,
       approved: rooms.filter((r) => !r.verificationStatus || r.verificationStatus === "approved").length,
       pending: rooms.filter((r) => r.verificationStatus === "pending").length,
       rejected: rooms.filter((r) => r.verificationStatus === "rejected").length,
@@ -182,7 +195,17 @@ router.get("/rooms", protectAdmin, async (req, res) => {
     .populate("owner", "firstName lastName email phone isVerified identityVerification.status")
     .sort({ createdAt: -1 })
     .lean();
-  res.json(rooms);
+  const activeTenancies = await Booking.find(ACTIVE_TENANCY_FILTER)
+    .select("_id room tenant moveIn payment.paidAt createdAt updatedAt")
+    .populate("tenant", "firstName lastName email")
+    .sort({ updatedAt: -1 })
+    .lean();
+  const activeByRoom = new Map();
+  activeTenancies.forEach((b) => {
+    const key = String(b.room?._id || b.room);
+    if (!activeByRoom.has(key)) activeByRoom.set(key, b);
+  });
+  res.json(rooms.map((r) => ({ ...r, activeBooking: activeByRoom.get(String(r._id)) || null })));
 });
 
 router.patch("/rooms/:id/verify", protectAdmin, async (req, res) => {
@@ -220,24 +243,47 @@ router.patch("/rooms/:id/verify", protectAdmin, async (req, res) => {
   }
 });
 
+// Admin hide/show controls listing visibility (adminHidden) only — never occupancy (isAvailable)
 router.patch("/rooms/:id/availability", protectAdmin, async (req, res) => {
   try {
-    const { isAvailable } = req.body || {};
+    const { isPaused, adminHidden, isAvailable } = req.body || {};
+    let hide;
+    if (typeof adminHidden === "boolean") hide = adminHidden;
+    else if (typeof isPaused === "boolean") hide = isPaused;
+    else hide = !isAvailable;
+
     const room = await Room.findByIdAndUpdate(
       req.params.id,
-      { isAvailable: Boolean(isAvailable) },
+      { $set: { adminHidden: hide } },
       { new: true }
     );
     if (!room) return res.status(404).json({ message: "Room not found" });
-    res.json({ message: `Property marked ${room.isAvailable ? "available" : "unavailable"}`, room });
+    res.json({
+      message: hide
+        ? "Property hidden from listings by admin"
+        : room.isPaused
+          ? "Admin hide removed, but landlord pause is still active"
+          : "Property visible in listings (subject to occupancy)",
+      room,
+    });
   } catch (err) {
-    console.error("Toggle availability error:", err);
-    res.status(500).json({ message: "Failed to update availability" });
+    console.error("Toggle visibility error:", err);
+    res.status(500).json({ message: "Failed to update listing visibility" });
   }
 });
 
 router.delete("/rooms/:id", protectAdmin, async (req, res) => {
   try {
+    const paidBooking = await Booking.exists({ room: req.params.id, status: "Paid" });
+    if (paidBooking) {
+      return res.status(409).json({
+        message: "Cannot delete a room with paid booking history. Hide it instead to keep agreement, receipt, and payout records intact.",
+      });
+    }
+    const pendingRefund = await Booking.exists({ room: req.params.id, "payment.refundRequired": true });
+    if (pendingRefund) {
+      return res.status(409).json({ message: "Cannot delete a room with a payment pending refund." });
+    }
     const deleted = await Room.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ message: "Room not found" });
     res.json({ message: "Room deleted" });

@@ -21,7 +21,9 @@
   },
   "scripts": {
     "start": "node server.js",
-    "create-admin": "node scripts/createAdmin.js"
+    "create-admin": "node scripts/createAdmin.js",
+    "reconcile-rooms": "node scripts/reconcileRoomAvailability.js",
+    "test": "node tests/bookingLifecycle.test.js"
   },
   "overrides": {
     "buffer-equal-constant-time": "file:./patches/buffer-equal-constant-time"

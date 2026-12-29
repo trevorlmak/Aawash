@@ -69,6 +69,14 @@ const roomSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
+  isPaused: {
+    type: Boolean,
+    default: false
+  },
+  adminHidden: {
+    type: Boolean,
+    default: false
+  },
   verificationStatus: {
     type: String,
     enum: ["draft", "pending", "approved", "rejected"],

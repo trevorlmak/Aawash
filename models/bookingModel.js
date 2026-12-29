@@ -19,6 +19,7 @@ const paymentSchema = new mongoose.Schema({
   receiptNo: String,
   transactionId: String,
   paidAt: Date,
+  refundRequired: { type: Boolean, default: false },
 }, { _id: false });
 
 const agreementSchema = new mongoose.Schema({
@@ -36,6 +37,16 @@ const moveInSchema = new mongoose.Schema({
   date: Date,
   instructions: String,
   confirmedAt: Date,
+}, { _id: false });
+
+const moveOutSchema = new mongoose.Schema({
+  moveOutDate: Date,
+  endedAt: Date,
+  endedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User",
+  },
+  note: { type: String, default: "" },
 }, { _id: false });
 
 const payoutSchema = new mongoose.Schema({
@@ -79,9 +90,14 @@ const bookingSchema = new mongoose.Schema({
     enum: ["Applied", "Approved", "Confirmed", "Paid", "Rejected", "Cancelled"],
     default: "Applied"
   },
+  closeReason: {
+    type: String,
+    default: ""
+  },
   payment: paymentSchema,
   agreement: agreementSchema,
   moveIn: moveInSchema,
+  moveOut: moveOutSchema,
   payout: payoutSchema,
   rentPayments: [rentPaymentSchema],
 }, {

@@ -6,17 +6,91 @@ const authMiddleware = require("../middleware/authMiddleware");
 const notify = require("../utils/notify");
 const { priceBreakdown, payoutBreakdown, resolveBreakdown } = require("../utils/pricing");
 const { agreementText } = require("../utils/agreement");
-const { finalizePaidBooking } = require("../utils/finalizeBooking");
+const { finalizePaidBooking, ROOM_UNAVAILABLE_CODE } = require("../utils/finalizeBooking");
+const { ACTIVE_TENANCY_FILTER, isRoomHidden } = require("../utils/tenancy");
 
 const router = express.Router();
 const safeNotify = (io, data) =>
   notify(io, data).catch((err) => console.error("Notification error:", err.message));
 
+/**
+ * Khalti confirms money was taken, but the room/booking can no longer be fulfilled.
+ * Records the payment on the booking with refundRequired: true (never marks it Paid) and alerts tenant, owner & admins.
+ */
+async function flagUnfulfilledPayment({ booking, breakdown, cfg, pidx, lookup, io }) {
+  const transactionId = lookup.transaction_id || pidx;
+  booking.payment = {
+    amount: breakdown.total,
+    breakdown,
+    method: "khalti",
+    sandbox: cfg.sandbox,
+    pidx,
+    transactionId,
+    paidAt: new Date(),
+    refundRequired: true,
+  };
+  if (["Approved", "Confirmed"].includes(booking.status)) {
+    booking.status = "Cancelled";
+    booking.closeReason = "room_booked";
+  }
+  try {
+    await booking.save();
+  } catch (err) {
+    console.error("Failed to save refund flag for booking", String(booking._id), "txn", transactionId, err.message);
+  }
+
+  console.warn(
+    `Khalti payment completed but room unavailable — flagged for refund. Booking=${booking._id} Room=${booking.room?._id} Txn=${transactionId} Amount=${breakdown.total}`
+  );
+
+  const amountText = `Rs. ${Number(breakdown.total || 0).toLocaleString()}`;
+  const roomTitle = booking.room?.title || "this room";
+  const ownerId = booking.room?.owner?._id || booking.room?.owner;
+  const notifications = [
+    safeNotify(io, {
+      recipient: booking.tenant?._id || booking.tenant,
+      actor: ownerId,
+      type: "payment.recorded",
+      title: "Payment received — flagged for refund",
+      message: `Your ${amountText} payment for ${roomTitle} succeeded on Khalti, but the room is no longer available. It has been flagged for refund (Txn: ${transactionId}).`,
+      link: `/pay/${booking._id}`,
+      booking: booking._id,
+    }),
+    ...((await User.find({ role: "admin" }).select("_id").lean().catch(() => [])) || []).map((admin) =>
+      safeNotify(io, {
+        recipient: admin._id,
+        actor: booking.tenant?._id || booking.tenant,
+        type: "payment.recorded",
+        title: "Refund needed: payment on unavailable room",
+        message: `Khalti transaction ${transactionId} (${amountText}) for ${roomTitle} succeeded after the room became unavailable. Review booking for refund.`,
+        link: `/admin/dashboard`,
+        booking: booking._id,
+      })
+    ),
+  ];
+  if (ownerId) {
+    notifications.push(
+      safeNotify(io, {
+        recipient: ownerId,
+        actor: booking.tenant?._id || booking.tenant,
+        type: "payment.recorded",
+        title: "Unfulfilled room payment (refund flagged)",
+        message: `A tenant payment of ${amountText} for ${roomTitle} could not be applied because the room is no longer available. It has been flagged for refund.`,
+        link: "/landlord/bookings",
+        booking: booking._id,
+      })
+    );
+  }
+  await Promise.all(notifications);
+
+  return `Your Khalti payment of ${amountText} was received, but this room is no longer available. It has been flagged for refund (Txn: ${transactionId}). Please contact Aawash support with this transaction reference.`;
+}
+
 async function loadBooking(id) {
   return Booking.findById(id)
     .populate({
       path: "room",
-      select: "title price deposit category bedrooms furnished houseRules images locationName address owner isAvailable",
+      select: "title price deposit category bedrooms furnished houseRules images locationName address owner isAvailable isPaused adminHidden",
       populate: { path: "owner", select: "firstName lastName email phone payoutAccount" },
     })
     .populate("tenant", "firstName lastName email phone");
@@ -34,6 +108,7 @@ router.get("/:id", authMiddleware, async (req, res) => {
   try {
     const booking = await loadBooking(req.params.id);
     if (!booking) return res.status(404).json({ message: "Booking not found" });
+    if (!booking.room) return res.status(404).json({ message: "The listing for this booking no longer exists" });
     const access = accessFor(booking, req.user);
     if (!access.allowed) {
       return res.status(403).json({ message: "Access denied" });
@@ -98,8 +173,26 @@ router.post("/:id/khalti/initiate", authMiddleware, async (req, res) => {
     if (!accessFor(booking, req.user).isTenant) {
       return res.status(403).json({ message: "Only the tenant can pay for this booking" });
     }
+    const roomId = booking.room?._id;
+    const roomHidden = isRoomHidden(booking.room);
+    const alreadyBooked = !roomId
+      || !booking.room.isAvailable
+      || roomHidden
+      || (await Booking.exists({ room: roomId, _id: { $ne: booking._id }, ...ACTIVE_TENANCY_FILTER }));
+    if (alreadyBooked) {
+      return res.status(409).json({
+        message: roomHidden
+          ? "This listing is currently paused or hidden and cannot accept payments right now."
+          : "This room is no longer available — it has already been booked or hidden.",
+      });
+    }
     if (!["Approved", "Confirmed"].includes(booking.status)) {
-      return res.status(400).json({ message: "Booking must be approved before payment" });
+      return res.status(400).json({
+        message:
+          booking.closeReason === "room_booked"
+            ? "This booking was closed because the room was booked by another tenant."
+            : "Booking must be approved before payment",
+      });
     }
 
     const breakdown = priceBreakdown(booking.room);
@@ -172,15 +265,34 @@ router.post("/:id/khalti/verify", authMiddleware, async (req, res) => {
       return res.status(403).json({ message: "Only the tenant can verify payment for this booking" });
     }
 
+    if (!booking.room) return res.status(409).json({ message: "This listing no longer exists." });
+
     const breakdown = priceBreakdown(booking.room);
     if (booking.status === "Paid") {
       return res.json({ message: "Payment already verified", booking, breakdown });
     }
-    if (!["Approved", "Confirmed"].includes(booking.status)) {
-      return res.status(400).json({ message: "Booking must be approved before payment" });
+    if (booking.payment?.refundRequired && (!booking.payment.pidx || booking.payment.pidx === pidx)) {
+      return res.status(409).json({
+        message: `This payment was already recorded and flagged for refund (Txn: ${booking.payment.transactionId || pidx}). Please contact Aawash support with this reference.`,
+        refundRequired: true,
+        booking,
+        breakdown,
+      });
     }
     if (booking.payment?.pidx && booking.payment.pidx !== pidx) {
       return res.status(400).json({ message: "Payment identifier does not match this booking" });
+    }
+
+    const isPayableStatus = ["Approved", "Confirmed"].includes(booking.status);
+    // If the booking closed while the tenant was on Khalti checkout, still look up their exact pidx
+    // so money that was actually taken gets traced and flagged for refund instead of disappearing.
+    if (!isPayableStatus && booking.payment?.pidx !== pidx) {
+      return res.status(400).json({
+        message:
+          booking.closeReason === "room_booked"
+            ? "This booking was closed because the room was booked by another tenant."
+            : "Booking must be approved before payment",
+      });
     }
 
     const response = await axios.post(
@@ -208,23 +320,34 @@ router.post("/:id/khalti/verify", authMiddleware, async (req, res) => {
       });
     }
 
-    const paid = await finalizePaidBooking({
-      booking,
-      method: "khalti",
-      sandbox: cfg.sandbox,
-      pidx,
-      transactionId: lookup.transaction_id || pidx,
-      io,
-      notify,
-    });
+    if (!isPayableStatus) {
+      const message = await flagUnfulfilledPayment({ booking, breakdown, cfg, pidx, lookup, io });
+      return res.status(409).json({ message, refundRequired: true, booking, breakdown });
+    }
 
-    res.json({
-      message: cfg.sandbox
-        ? "Khalti sandbox payment verified and booking confirmed"
-        : "Khalti payment verified and booking confirmed",
-      booking: paid,
-      breakdown,
-    });
+    try {
+      const paid = await finalizePaidBooking({
+        booking,
+        method: "khalti",
+        sandbox: cfg.sandbox,
+        pidx,
+        transactionId: lookup.transaction_id || pidx,
+        io,
+        notify,
+      });
+
+      return res.json({
+        message: cfg.sandbox
+          ? "Khalti sandbox payment verified and booking confirmed"
+          : "Khalti payment verified and booking confirmed",
+        booking: paid,
+        breakdown,
+      });
+    } catch (err) {
+      if (err.code !== ROOM_UNAVAILABLE_CODE) throw err;
+      const message = await flagUnfulfilledPayment({ booking, breakdown, cfg, pidx, lookup, io });
+      return res.status(409).json({ message, refundRequired: true, booking, breakdown });
+    }
   } catch (err) {
     console.error("Khalti verify error:", err.response?.data || err.message);
     res.status(500).json({
@@ -248,6 +371,9 @@ router.post("/:id/agreement/sign", authMiddleware, async (req, res) => {
     if (!access.allowed) return res.status(403).json({ message: "Access denied" });
     if (!["Approved", "Confirmed", "Paid"].includes(booking.status)) {
       return res.status(400).json({ message: "Agreement is available after the booking is approved" });
+    }
+    if (booking.moveOut?.endedAt) {
+      return res.status(400).json({ message: "This tenancy has ended. The signed agreement remains available to view and download." });
     }
 
     if (!booking.agreement) booking.agreement = {};
@@ -331,6 +457,9 @@ router.patch("/:id/move-in", authMiddleware, async (req, res) => {
     }
     if (booking.status !== "Paid") {
       return res.status(400).json({ message: "Move-in details are available after payment" });
+    }
+    if (booking.moveOut?.endedAt) {
+      return res.status(400).json({ message: "This tenancy has ended. Move-in details can no longer be changed." });
     }
 
     let moveInDate;

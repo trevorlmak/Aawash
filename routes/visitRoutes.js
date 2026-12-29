@@ -2,6 +2,8 @@ const express = require("express");
 const Visit = require("../models/visitModel");
 const Room = require("../models/roomModel");
 const User = require("../models/userModel");
+const Booking = require("../models/bookingModel");
+const { ACTIVE_TENANCY_FILTER } = require("../utils/tenancy");
 const authMiddleware = require("../middleware/authMiddleware");
 const authRoleMiddleware = require("../middleware/authRoleMiddleware");
 const notify = require("../utils/notify");
@@ -80,11 +82,14 @@ router.post("/", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res
 
     const room = await Room.findById(roomId).lean();
     const isApproved = !room?.verificationStatus || room.verificationStatus === "approved";
-    if (!room || !room.isAvailable || !isApproved) {
+    if (!room || !room.isAvailable || room.isPaused || room.adminHidden || !isApproved) {
       return res.status(404).json({ message: "Room not available" });
     }
     if (room.owner.toString() === req.user.id) {
       return res.status(400).json({ message: "You cannot schedule a visit to your own property" });
+    }
+    if (await Booking.exists({ room: roomId, ...ACTIVE_TENANCY_FILTER })) {
+      return res.status(409).json({ message: "This room already has an active tenancy and is not accepting visits." });
     }
 
     const existing = await Visit.findOne({

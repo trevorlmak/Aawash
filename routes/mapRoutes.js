@@ -1,12 +1,13 @@
 const express = require("express");
 const Room = require("../models/roomModel");
+const { PUBLIC_ROOM_FILTER } = require("../utils/tenancy");
 
 const router = express.Router();
 
 router.get("/map-rooms", async (req, res) => {
   try {
     const rooms = await Room.find({
-      isAvailable: true,
+      ...PUBLIC_ROOM_FILTER,
       $or: [{ verificationStatus: "approved" }, { verificationStatus: { $exists: false } }],
     })
       .select("title price category location locationName images")

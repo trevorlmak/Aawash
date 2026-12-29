@@ -5,12 +5,13 @@ const Room = require("../models/roomModel");
 const Booking = require("../models/bookingModel");
 const User = require("../models/userModel");
 const notify = require("../utils/notify");
+const { ACTIVE_TENANCY_FILTER } = require("../utils/tenancy");
 
 require("dotenv").config();
 
 const router = express.Router();
 
-const ACTIVE_STATUSES = ["Applied", "Approved", "Confirmed", "Paid"];
+const OPEN_APPLICATION_STATUSES = ["Applied", "Approved", "Confirmed"];
 
 const safeNotify = (io, data) =>
   notify(io, data).catch((err) => console.error("Notification error:", err.message));
@@ -19,7 +20,7 @@ const safeNotify = (io, data) =>
 router.get("/my-bookings", authMiddleware, authRoleMiddleware(["tenant"]), async (req, res) => {
   try {
     const bookings = await Booking.find({ tenant: req.user.id })
-      .populate("room", "title price location locationName images isAvailable owner")
+      .populate("room", "title price location locationName images isAvailable isPaused adminHidden owner")
       .sort({ createdAt: -1 });
     res.json({ bookings });
   } catch (error) {
@@ -36,17 +37,24 @@ router.post("/apply-booking/:roomId", authMiddleware, authRoleMiddleware(["tenan
 
     const room = await Room.findById(roomId).lean();
     const isApproved = !room?.verificationStatus || room.verificationStatus === "approved";
-    if (!room || !room.isAvailable || !isApproved) {
+    if (!room || !room.isAvailable || room.isPaused || room.adminHidden || !isApproved) {
       return res.status(404).json({ message: "Room not available" });
     }
     if (room.owner.toString() === req.user.id) {
       return res.status(400).json({ message: "You cannot book your own property" });
     }
+    if (await Booking.exists({ room: roomId, ...ACTIVE_TENANCY_FILTER })) {
+      return res.status(409).json({ message: "This room already has an active paid tenancy." });
+    }
 
+    // Open applications block re-applying; ended Paid tenancies do not.
     const existing = await Booking.findOne({
       tenant: req.user.id,
       room: roomId,
-      status: { $in: ACTIVE_STATUSES },
+      $or: [
+        { status: { $in: OPEN_APPLICATION_STATUSES } },
+        ACTIVE_TENANCY_FILTER,
+      ],
     });
 
     if (existing) {
@@ -107,6 +115,7 @@ router.patch("/bookings/:bookingId/cancel", authMiddleware, authRoleMiddleware([
     }
 
     booking.status = "Cancelled";
+    booking.closeReason = "tenant_cancelled";
     await booking.save();
 
     await Promise.all([

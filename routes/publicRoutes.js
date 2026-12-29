@@ -2,10 +2,11 @@ const express = require("express");
 const mongoose = require("mongoose");
 const Room = require("../models/roomModel");
 const { mergeSortRooms, binarySearchByPriceRange } = require("../utils/algorithms");
+const { PUBLIC_ROOM_FILTER } = require("../utils/tenancy");
 const router = express.Router();
 
 const FIELDS =
-  "title price deposit category bedrooms furnished houseRules videoUrl tour360Url images location locationName amenities address createdAt isAvailable fullAddress verificationStatus";
+  "title price deposit category bedrooms furnished houseRules videoUrl tour360Url images location locationName amenities address createdAt isAvailable isPaused fullAddress verificationStatus";
 
 const APPROVED_FILTER = {
   $or: [{ verificationStatus: "approved" }, { verificationStatus: { $exists: false } }],
@@ -14,7 +15,7 @@ const APPROVED_FILTER = {
 router.get("/public-rooms", async (req, res) => {
   try {
     const { minPrice, maxPrice, location, q, amenities, category, bedrooms, minBedrooms, furnished, sort } = req.query;
-    const andConditions = [{ isAvailable: true }, APPROVED_FILTER];
+    const andConditions = [{ ...PUBLIC_ROOM_FILTER }, APPROVED_FILTER];
 
     const query = {};
 
@@ -87,9 +88,10 @@ router.get("/public-rooms/:id", async (req, res) => {
       return res.status(404).json({ message: "Room not found" });
     }
 
+    // Allow direct links (from bookings, notifications, chats) to open booked rooms so the UI can
+    // show a "Booked" state instead of a misleading 404. Browse/search still filters isAvailable: true.
     const room = await Room.findOne({
       _id: req.params.id,
-      isAvailable: true,
       ...APPROVED_FILTER,
     })
       .populate("owner", "_id firstName lastName email isVerified identityVerification.status profilePicture")

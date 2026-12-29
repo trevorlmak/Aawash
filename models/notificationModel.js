@@ -28,6 +28,7 @@ const notificationSchema = new mongoose.Schema({
       "agreement.signed",
       "agreement.completed",
       "movein.ready",
+      "tenancy.ended",
       "property.submitted",
       "property.approved",
       "property.rejected",
